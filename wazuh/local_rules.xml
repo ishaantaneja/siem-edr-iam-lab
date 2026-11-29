@@ -1,0 +1,132 @@
+<!--
+  Custom Wazuh rules for the SIEM, EDR and access-review lab.
+  Deploy to /var/ossec/etc/rules/local_rules.xml (or the Compose mount
+  used by wazuh-docker) and restart wazuh-manager.
+  Custom rule IDs use the 100000-120000 range.
+
+  Parent SIDs were checked against the Wazuh 4.14.11 ruleset:
+    5716           ruleset/rules/0095-sshd_rules.xml
+    60106, 60122   ruleset/rules/0580-win-security_rules.xml
+    61603, 61615   ruleset/rules/0595-win-sysmon_rules.xml
+                   (level 0 grouping rules; used only with if_sid)
+  Level 0 rules are not used with if_matched_sid.
+
+  Tuning rules (100110-100114) are level 0 children that suppress known
+  lab noise. They do not overwrite built-in rules. See docs/use-case-notes.md.
+-->
+<group name="local,">
+
+  <!-- Encoded or obfuscated PowerShell via Sysmon Event ID 1 (process creation).
+       Parent: built-in rule 61603 (sysmon_event1). -->
+  <rule id="100100" level="12">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)(powershell|pwsh)\.exe</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:^|\s)(?:-|/)(?:e|en|enc|enco|encodedcommand)(?:\s|$)</field>
+    <description>Custom: encoded PowerShell command line (Sysmon Event ID 1)</description>
+    <mitre>
+      <id>T1059.001</id>
+      <id>T1027</id>
+    </mitre>
+    <group>sysmon,sysmon_event1,powershell,windows,</group>
+  </rule>
+
+  <!-- Run / RunOnce persistence via Sysmon Event ID 13 (Registry value set).
+       Parent: built-in rule 61615. -->
+  <rule id="100101" level="10">
+    <if_sid>61615</if_sid>
+    <field name="win.eventdata.targetObject" type="pcre2">(?i)\\\\CurrentVersion\\\\(Run|RunOnce)\\\\</field>
+    <description>Custom: Run or RunOnce registry persistence (Sysmon Event ID 13)</description>
+    <mitre>
+      <id>T1547.001</id>
+    </mitre>
+    <group>sysmon,windows,persistence,</group>
+  </rule>
+
+  <!-- SSH brute force: correlate failed authentications from the same source IP.
+       Parent alerts: built-in rule 5716 (sshd: authentication failed). -->
+  <rule id="100102" level="10" frequency="8" timeframe="120">
+    <if_matched_sid>5716</if_matched_sid>
+    <same_source_ip />
+    <description>Custom: SSH brute force, 8 failed authentications in 120 seconds from $(srcip)</description>
+    <mitre>
+      <id>T1110</id>
+      <id>T1110.001</id>
+    </mitre>
+    <group>sshd,authentication_failures,attack,</group>
+  </rule>
+
+  <!-- Windows logon brute force (covers RDP and other logon types).
+       Parent: built-in rule 60122 (Windows logon failure, Event ID 4625).
+       Correlate on IpAddress, as in built-in 60204. -->
+  <rule id="100103" level="10" frequency="8" timeframe="120">
+    <if_matched_sid>60122</if_matched_sid>
+    <same_field>win.eventdata.ipAddress</same_field>
+    <description>Custom: Windows logon brute force, 8 failures in 120 seconds from $(win.eventdata.ipAddress)</description>
+    <mitre>
+      <id>T1110</id>
+      <id>T1110.001</id>
+      <id>T1021.001</id>
+    </mitre>
+    <group>windows,authentication_failures,attack,</group>
+  </rule>
+
+  <!-- Scheduled task created or modified via schtasks.exe (Sysmon Event ID 1). -->
+  <rule id="100104" level="10">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)schtasks\.exe</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:/create|/change)</field>
+    <description>Custom: scheduled task created or modified (Sysmon Event ID 1)</description>
+    <mitre>
+      <id>T1053.005</id>
+    </mitre>
+    <group>sysmon,windows,persistence,</group>
+  </rule>
+
+  <!-- Unusual interactive or RDP logon for a lab service account (Event ID 4624).
+       Parent: built-in rule 60106 (Windows logon success). Logon type 2 is
+       interactive; type 10 is RemoteInteractive (RDP). -->
+  <rule id="100115" level="10">
+    <if_sid>60106</if_sid>
+    <field name="win.eventdata.targetUserName" type="pcre2">(?i)^(lab-svc-|lab-backup$|lab-monitor$)</field>
+    <field name="win.eventdata.logonType" type="pcre2">^(2|10)$</field>
+    <description>Custom: unusual interactive or RDP logon for a lab service account</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>windows,authentication_success,attack,unusual_logon,</group>
+  </rule>
+
+  <!-- Tuning: suppress scheduled-task alerts for the approved LabBackup task. -->
+  <rule id="100110" level="0">
+    <if_sid>100104</if_sid>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)/tn\s+["']?LabBackup["']?</field>
+    <description>Tuning: scheduled task creation suppressed for the approved LabBackup task</description>
+    <group>sysmon,windows,persistence,tuning,</group>
+  </rule>
+
+  <!-- Tuning: suppress single SSH failures for accounts in the exclusion list.
+       Deploy wazuh/lists/tuning-exclusions and ossec-manager-lists.conf first. -->
+  <rule id="100111" level="0">
+    <if_sid>5716</if_sid>
+    <list field="dstuser" lookup="match_key">etc/lists/tuning-exclusions</list>
+    <description>Tuning: SSH authentication failure suppressed for an account in the tuning-exclusions list</description>
+    <group>sshd,authentication_failures,tuning,</group>
+  </rule>
+
+  <!-- Tuning: suppress Windows 4625 noise from DWM, UMFD and machine accounts. -->
+  <rule id="100113" level="0">
+    <if_sid>60122</if_sid>
+    <field name="win.eventdata.targetUserName" type="pcre2">(?i)(DWM-\d+|UMFD-\d+|\$$)</field>
+    <description>Tuning: Windows logon failure suppressed for DWM, UMFD and machine accounts</description>
+    <group>windows,authentication_failures,tuning,</group>
+  </rule>
+
+  <!-- Tuning: suppress Windows 4625 for accounts in the exclusion list. -->
+  <rule id="100114" level="0">
+    <if_sid>60122</if_sid>
+    <list field="win.eventdata.targetUserName" lookup="match_key">etc/lists/tuning-exclusions</list>
+    <description>Tuning: Windows logon failure suppressed for an account in the tuning-exclusions list</description>
+    <group>windows,authentication_failures,tuning,</group>
+  </rule>
+
+</group>

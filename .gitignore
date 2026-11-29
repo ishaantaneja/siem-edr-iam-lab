@@ -1,0 +1,23 @@
+# Secrets
+.env
+docker/.env
+
+# Generated Wazuh TLS material
+docker/config/wazuh_indexer_ssl_certs/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+
+# Local enrichment or roster output
+output/
+/roster*.csv
+/roster-ad.csv
+
+# OS
+.DS_Store
+Thumbs.db
